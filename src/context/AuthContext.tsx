@@ -34,12 +34,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
 
+  // Cerrar sesión y limpiar los tokens almacenados.
   const logout = () => {
     localStorage.removeItem('access')
     localStorage.removeItem('refresh')
     setUser(null)
   }
 
+  // Obtener los datos del usuario autenticado.
   const loadUser = async (token: string) => {
     const response = await authApi.get<User>('/auth/me/', {
       headers: {
@@ -54,6 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(response.data)
   }
 
+  // Iniciar sesión.
   const login = async (email: string, password: string) => {
     const response = await authApi.post<LoginResponse>(
       '/auth/login/',
@@ -71,6 +74,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  // Escuchar cuando el sistema de renovación JWT
+  // detecta que la sesión ya no puede renovarse.
+  useEffect(() => {
+    const handleSessionExpired = () => {
+      logout()
+    }
+
+    window.addEventListener(
+      'auth:session-expired',
+      handleSessionExpired
+    )
+
+    return () => {
+      window.removeEventListener(
+        'auth:session-expired',
+        handleSessionExpired
+      )
+    }
+  }, [])
+
+  // Restaurar la sesión cuando el usuario recarga la aplicación.
   useEffect(() => {
     const token = localStorage.getItem('access')
 
@@ -80,12 +104,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     loadUser(token)
-      .catch(() => logout())
-      .finally(() => setLoading(false))
+      .catch(() => {
+        logout()
+      })
+      .finally(() => {
+        setLoading(false)
+      })
   }, [])
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        loading,
+        login,
+        logout,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   )
