@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { Plus, Printer, Search, ChevronDown, ChevronUp } from 'lucide-react'
+import { Plus, Printer, Search, ChevronDown, ChevronUp, Trash2 } from 'lucide-react'
 import { equiposService, clientesService, contratosService } from '../api'
 import { Card, Badge, Button, Loading, Empty, Input, Select, SectionHeader } from '../components/ui'
 import type { Equipo } from '../types'
 import dayjs from 'dayjs'
 import { useNotification } from '../context/NotificationContext'
+import { useAuth } from '../context/AuthContext'
 
 function EstadoBadge({ estado }: { estado: string }) {
   if (estado === 'ACTIVO') return <Badge variant="success">Activo</Badge>
@@ -13,24 +14,42 @@ function EstadoBadge({ estado }: { estado: string }) {
   return <Badge variant="warning">Mantenimiento</Badge>
 }
 
-function EquipoCard({ eq, onLectura }: { eq: Equipo; onLectura: (eq: Equipo) => void }) {
+function EquipoCard({
+  eq,
+  onLectura,
+  onEliminar,
+  esAdministrador,
+  eliminando,
+}: {
+  eq: Equipo
+  onLectura: (eq: Equipo) => void
+  onEliminar: (eq: Equipo) => void
+  esAdministrador: boolean
+  eliminando: boolean
+}) {
   const [expanded, setExpanded] = useState(false)
- 
+
   return (
     <Card className="p-4">
       <div className="flex items-start gap-3">
         <div className="w-9 h-9 bg-blue-50 rounded-lg flex items-center justify-center shrink-0">
           <Printer size={18} className="text-blue-600" />
         </div>
+
         <div className="flex-1 min-w-0">
           <div className="flex items-start justify-between gap-2 flex-wrap">
             <div>
               <p className="font-medium text-sm text-gray-900">{eq.nombre}</p>
-              <p className="text-xs text-gray-500">{eq.numero_serie} · {eq.ubicacion || 'Sin ubicación'}</p>
+              <p className="text-xs text-gray-500">
+                {eq.numero_serie} · {eq.ubicacion || 'Sin ubicación'}
+              </p>
             </div>
+
             <div className="flex items-center gap-2 flex-wrap">
               <EstadoBadge estado={eq.estado} />
-              <Badge variant={eq.tipo === 'COLOR' ? 'info' : 'gray'}>{eq.tipo_display}</Badge>
+              <Badge variant={eq.tipo === 'COLOR' ? 'info' : 'gray'}>
+                {eq.tipo_display}
+              </Badge>
             </div>
           </div>
 
@@ -38,29 +57,54 @@ function EquipoCard({ eq, onLectura }: { eq: Equipo; onLectura: (eq: Equipo) => 
           <div className="grid grid-cols-3 gap-3 mt-3 text-xs">
             <div>
               <p className="text-gray-400">Último contador</p>
-              <p className="font-semibold text-gray-800">{eq.ultima_lectura ? eq.ultima_lectura.contador.toLocaleString() : '—'}</p>
+              <p className="font-semibold text-gray-800">
+                {eq.ultima_lectura
+                  ? eq.ultima_lectura.contador.toLocaleString()
+                  : '—'}
+              </p>
             </div>
+
             <div>
               <p className="text-gray-400">Ciclos este mes</p>
-              <p className={`font-semibold ${eq.ciclos_ultimo_mes && eq.ciclos_ultimo_mes > eq.cuota_mensual ? 'text-red-600' : 'text-gray-800'}`}>
+              <p className={`font-semibold ${
+                eq.ciclos_ultimo_mes && eq.ciclos_ultimo_mes > eq.cuota_mensual
+                  ? 'text-red-600'
+                  : 'text-gray-800'
+              }`}>
                 {eq.ciclos_ultimo_mes?.toLocaleString() ?? '—'}
               </p>
             </div>
+
             <div>
               <p className="text-gray-400">Cuota mensual</p>
-              <p className="font-semibold text-gray-800">{eq.cuota_mensual.toLocaleString()}</p>
+              <p className="font-semibold text-gray-800">
+                {eq.cuota_mensual.toLocaleString()}
+              </p>
             </div>
           </div>
 
           {/* Actions */}
-          <div className="flex items-center gap-2 mt-3">
+          <div className="flex items-center gap-2 mt-3 flex-wrap">
             <Button size="sm" variant="primary" onClick={() => onLectura(eq)}>
               <Plus size={12} /> Registrar lectura
             </Button>
+
             <Button size="sm" variant="ghost" onClick={() => setExpanded(v => !v)}>
               {expanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
               Historial
             </Button>
+
+            {esAdministrador && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => onEliminar(eq)}
+                disabled={eliminando}
+              >
+                <Trash2 size={12} />
+                {eliminando ? 'Eliminando...' : 'Eliminar'}
+              </Button>
+            )}
           </div>
 
           {/* Historial expandido */}
@@ -745,14 +789,53 @@ export default function Equipos() {
   const [equipoLectura, setEquipoLectura] = useState<Equipo | null>(null)
   const [showCreate, setShowCreate] = useState(false)
 
+  const queryClient = useQueryClient()
+  const { user } = useAuth()
+  const { notifySuccess, notifyError } = useNotification()
+
+  const esAdministrador = user?.rol === 'ADMINISTRADOR'
+
   const { data, isLoading } = useQuery({
     queryKey: ['equipos'],
     queryFn: equiposService.listar,
   })
 
+  const eliminarMutation = useMutation({
+    mutationFn: (id: number) => equiposService.eliminar(id),
+
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['equipos'] })
+      queryClient.invalidateQueries({ queryKey: ['contratos'] })
+
+      notifySuccess('Equipo eliminado correctamente.')
+    },
+
+    onError: (error: unknown) => {
+      notifyError(
+        `No se pudo eliminar el equipo: ${obtenerMensajeError(error)}`
+      )
+    },
+  })
+
+  const handleEliminar = (equipo: Equipo) => {
+    const confirmado = window.confirm(
+      `¿Estás seguro de que deseas eliminar permanentemente el equipo "${equipo.nombre}" (${equipo.numero_serie})?\n\n` +
+      'Esta acción también eliminará su arrendamiento y los registros asociados. No se puede deshacer.'
+    )
+
+    if (!confirmado) return
+
+    eliminarMutation.mutate(equipo.id)
+  }
+
   const equipos = (data?.results ?? []).filter(eq => {
-    const matchSearch = !search || eq.nombre.toLowerCase().includes(search.toLowerCase()) || eq.numero_serie.toLowerCase().includes(search.toLowerCase())
+    const matchSearch =
+      !search ||
+      eq.nombre.toLowerCase().includes(search.toLowerCase()) ||
+      eq.numero_serie.toLowerCase().includes(search.toLowerCase())
+
     const matchEstado = !filtroEstado || eq.estado === filtroEstado
+
     return matchSearch && matchEstado
   })
 
@@ -761,7 +844,8 @@ export default function Equipos() {
       <SectionHeader
         title="Equipos de impresión"
         action={
-          <Button variant="primary"
+          <Button
+            variant="primary"
             onClick={() => setShowCreate(true)}
           >
             <Plus size={14} /> Agregar equipo
@@ -772,7 +856,11 @@ export default function Equipos() {
       {/* Filtros */}
       <div className="flex gap-3 mb-4 flex-wrap">
         <div className="relative flex-1 min-w-48">
-          <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
+          <Search
+            size={14}
+            className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400"
+          />
+
           <input
             className="w-full pl-8 pr-3 py-2 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
             placeholder="Buscar por nombre o serie..."
@@ -780,7 +868,11 @@ export default function Equipos() {
             onChange={e => setSearch(e.target.value)}
           />
         </div>
-        <Select value={filtroEstado} onChange={e => setFiltroEstado(e.target.value)}>
+
+        <Select
+          value={filtroEstado}
+          onChange={e => setFiltroEstado(e.target.value)}
+        >
           <option value="">Todos los estados</option>
           <option value="ACTIVO">Activo</option>
           <option value="INACTIVO">Inactivo</option>
@@ -788,23 +880,41 @@ export default function Equipos() {
         </Select>
       </div>
 
-      {isLoading ? <Loading /> : equipos.length === 0
-        ? <Empty icon={Printer} title="No hay equipos" sub="Agrega el primer equipo con el botón de arriba" />
-        : (
-          <div className="flex flex-col gap-3">
-            {equipos.map(eq => (
-              <EquipoCard key={eq.id} eq={eq} onLectura={setEquipoLectura} />
-            ))}
-          </div>
-        )
-      }
+      {isLoading ? (
+        <Loading />
+      ) : equipos.length === 0 ? (
+        <Empty
+          icon={Printer}
+          title="No hay equipos"
+          sub="Agrega el primer equipo con el botón de arriba"
+        />
+      ) : (
+        <div className="flex flex-col gap-3">
+          {equipos.map(eq => (
+            <EquipoCard
+              key={eq.id}
+              eq={eq}
+              onLectura={setEquipoLectura}
+              onEliminar={handleEliminar}
+              esAdministrador={esAdministrador}
+              eliminando={eliminarMutation.isPending}
+            />
+          ))}
+        </div>
+      )}
 
       {equipoLectura && (
-        <LecturaModal equipo={equipoLectura} onClose={() => setEquipoLectura(null)} />
+        <LecturaModal
+          equipo={equipoLectura}
+          onClose={() => setEquipoLectura(null)}
+        />
       )}
+
       {showCreate && (
-        <CrearEquipoModal onClose={() => setShowCreate(false)} />
-)}
+        <CrearEquipoModal
+          onClose={() => setShowCreate(false)}
+        />
+      )}
     </div>
   )
 }
